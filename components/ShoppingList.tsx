@@ -43,7 +43,7 @@ function ItemRow({
   return (
     <li className="min-w-0">
       <label
-        className={`flex w-full min-w-max cursor-pointer items-center gap-2.5 px-3 py-2 hover:bg-white/80 dark:hover:bg-zinc-800/60 ${
+        className={`flex w-full min-w-0 cursor-pointer items-start gap-2 px-3 py-2 hover:bg-white/80 dark:hover:bg-zinc-800/60 sm:items-center sm:gap-2.5 ${
           checked ? "text-zinc-400 dark:text-zinc-500" : ""
         }`}
       >
@@ -54,7 +54,7 @@ function ItemRow({
           className="size-4 shrink-0 rounded border-zinc-400 text-emerald-600 focus:ring-emerald-500 dark:border-zinc-600"
         />
         <span
-          className={`min-w-[11rem] shrink-0 whitespace-nowrap text-right text-xs tabular-nums sm:min-w-[11.5rem] sm:text-sm ${
+          className={`w-[4.75rem] shrink-0 text-right text-xs leading-snug break-words tabular-nums sm:min-w-[11.5rem] sm:w-auto sm:whitespace-nowrap sm:text-sm ${
             checked
               ? "line-through text-zinc-400 dark:text-zinc-500"
               : displayAmount.trim()
@@ -67,7 +67,7 @@ function ItemRow({
           {displayAmount.trim() ? displayAmount : "—"}
         </span>
         <span
-          className={`min-w-[8rem] flex-1 ${
+          className={`min-w-0 flex-1 break-words ${
             checked
               ? "line-through text-zinc-400 dark:text-zinc-500"
               : "text-zinc-800 dark:text-zinc-200"
@@ -185,7 +185,7 @@ export function ShoppingList({
             ) : null}
             <div className="flex min-w-0 gap-2 border-b border-zinc-200 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
               <span className="w-4 shrink-0" aria-hidden />
-              <span className="min-w-[11rem] shrink-0 whitespace-nowrap text-right sm:min-w-[11.5rem]">
+              <span className="w-[4.75rem] shrink-0 text-right sm:min-w-[11.5rem] sm:w-auto sm:whitespace-nowrap">
                 Amount
               </span>
               <span className="min-w-0 flex-1">Item</span>

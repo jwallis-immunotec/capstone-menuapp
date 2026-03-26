@@ -1,13 +1,10 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ShoppingList } from "@/components/ShoppingList";
 import { mealPlanResultToConversation } from "@/lib/meal/plan-to-conversation";
-import {
-  parseYieldServingsFromText,
-  scaleIngredientRowForDisplay,
-} from "@/lib/meal/shopping-list";
+import { parseYieldServingsFromText } from "@/lib/meal/shopping-list";
 import type {
   ExternalRecipe,
   IntakeChatMessage,
@@ -70,6 +67,195 @@ function formatScaledYieldLabel(
   const m = raw.match(/\b(servings?|cookies?|muffins?|pieces?|bars?)\b/i);
   if (m?.[1]) return `${scaled} ${m[1]}`;
   return `${scaled} servings`;
+}
+
+/** Highlight temperatures, times, and common units inside instruction text. */
+function highlightCookingAmounts(text: string): ReactNode[] {
+  const pattern =
+    /\d+(?:\/\d+)?(?:-\d+(?:\/\d+)?)?\s*(?:°\s*[FC]|°[FC]|degrees?\s*(?:F|C)?|minutes?|mins?\.?|hours?|hrs?\.?|Tablespoons?|tablespoons?|teaspoons?|teaspoon|Tbsp\.?|tsp\.?|cups?|ounces?|oz\.?|pounds?|lbs?\.?|grams?|kg\.?|ml\.?|liters?|inches?|inch\b|cm\.?)/gi;
+  const out: ReactNode[] = [];
+  let last = 0;
+  let m: RegExpExecArray | null;
+  const re = new RegExp(pattern.source, pattern.flags);
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    out.push(
+      <span
+        key={`${m.index}-${out.length}`}
+        className="whitespace-nowrap rounded-md bg-amber-100/95 px-1 py-0.5 text-[0.92em] font-semibold text-zinc-800 tabular-nums dark:bg-amber-900/40 dark:text-amber-50"
+      >
+        {m[0]}
+      </span>
+    );
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out.length ? out : [text];
+}
+
+/** Split long prose into steps at sentence boundaries (avoids splitting after "e.g."). */
+function splitIntoSteps(text: string): string[] {
+  const t = text.trim();
+  if (t.length < 90) return [t];
+  const parts = t.split(/(?<=[.!?])\s+(?=[A-Z][a-z])/);
+  const trimmed = parts.map((p) => p.trim()).filter(Boolean);
+  if (trimmed.length < 2) return [t];
+  return trimmed;
+}
+
+type InstructionBlock =
+  | { kind: "subsection"; title: string; body: string }
+  | { kind: "list"; ordered: boolean; items: string[] }
+  | { kind: "paragraph"; text: string };
+
+/** When one paragraph contains several "To make …:" sections, split them apart. */
+function expandToMakeSubsections(para: string): string[] {
+  const t = para.trim();
+  if (!t) return [];
+  const re = /\bTo\s+[^:]+:\s*/gi;
+  const starts: number[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(t)) !== null) starts.push(m.index);
+  if (starts.length <= 1) return [t];
+  const out: string[] = [];
+  if (starts[0]! > 0) {
+    const head = t.slice(0, starts[0]!).trim();
+    if (head) out.push(head);
+  }
+  for (let i = 0; i < starts.length; i++) {
+    const start = starts[i]!;
+    const end = i + 1 < starts.length ? starts[i + 1]! : t.length;
+    out.push(t.slice(start, end).trim());
+  }
+  return out.filter(Boolean);
+}
+
+function parseInstructionBlocks(raw: string): InstructionBlock[] {
+  const normalized = raw.replace(/\r\n/g, "\n").trim();
+  if (!normalized) return [];
+
+  const outer = normalized.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+  const paragraphs: string[] = [];
+  for (const p of outer) paragraphs.push(...expandToMakeSubsections(p));
+
+  const blocks: InstructionBlock[] = [];
+
+  for (const para of paragraphs) {
+    const lines = para.split("\n").map((l) => l.trim()).filter(Boolean);
+
+    const listLike =
+      lines.length >= 2 &&
+      lines.every(
+        (l) => /^\d+[\.\)]\s*\S/.test(l) || /^[-*•]\s+\S/.test(l)
+      );
+    if (listLike) {
+      const ordered = /^\d+[\.\)]/.test(lines[0]!);
+      const items = lines.map((l) =>
+        l.replace(/^\d+[\.\)]\s*/, "").replace(/^[-*•]\s+/, "").trim()
+      );
+      blocks.push({ kind: "list", ordered, items });
+      continue;
+    }
+
+    const toMake = para.match(/^(To\s+[^:]+:\s*)([\s\S]*)$/i);
+    if (toMake && toMake[2]!.trim()) {
+      blocks.push({
+        kind: "subsection",
+        title: toMake[1]!.trim(),
+        body: toMake[2]!.trim(),
+      });
+      continue;
+    }
+
+    if (
+      lines.length >= 2 &&
+      /^[^:\n]+:\s*$/.test(lines[0]!) &&
+      lines[0]!.length < 120
+    ) {
+      blocks.push({
+        kind: "subsection",
+        title: lines[0]!.replace(/\s+$/, ""),
+        body: lines.slice(1).join(" "),
+      });
+      continue;
+    }
+
+    blocks.push({ kind: "paragraph", text: para });
+  }
+
+  return blocks;
+}
+
+function RecipeInstructions({ text }: { text: string }) {
+  const blocks = parseInstructionBlocks(text);
+
+  return (
+    <div className="mt-3 space-y-5 text-[15px] leading-relaxed tracking-tight text-zinc-600 dark:text-zinc-400">
+      {blocks.map((block, i) => {
+        if (block.kind === "subsection") {
+          const steps = splitIntoSteps(block.body);
+          return (
+            <section
+              key={i}
+              className="rounded-xl border border-zinc-100 bg-zinc-50/95 px-3.5 py-3.5 dark:border-zinc-700/80 dark:bg-zinc-800/40"
+            >
+              <h4 className="mb-2.5 text-sm font-semibold text-zinc-900 dark:text-zinc-50">
+                {block.title}
+              </h4>
+              {steps.length >= 2 ? (
+                <ol className="list-outside list-decimal space-y-2.5 pl-5 marker:font-semibold marker:text-zinc-500 sm:pl-6 dark:marker:text-zinc-400">
+                  {steps.map((step, j) => (
+                    <li key={j} className="ps-1">
+                      {highlightCookingAmounts(step)}
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <p className="break-words ps-0.5">
+                  {highlightCookingAmounts(block.body)}
+                </p>
+              )}
+            </section>
+          );
+        }
+        if (block.kind === "list") {
+          const ListTag = block.ordered ? "ol" : "ul";
+          const listClass = block.ordered
+            ? "list-outside list-decimal space-y-2 pl-5 marker:font-semibold marker:text-zinc-500 sm:pl-6 dark:marker:text-zinc-400"
+            : "list-outside list-disc space-y-2 pl-5 marker:text-zinc-500 sm:pl-6 dark:marker:text-zinc-400";
+          return (
+            <ListTag key={i} className={listClass}>
+              {block.items.map((item, j) => (
+                <li key={j} className="ps-1">
+                  {highlightCookingAmounts(item)}
+                </li>
+              ))}
+            </ListTag>
+          );
+        }
+        const steps = splitIntoSteps(block.text);
+        if (steps.length >= 2) {
+          return (
+            <ol
+              key={i}
+              className="list-outside list-decimal space-y-2.5 pl-5 marker:font-semibold marker:text-zinc-500 sm:pl-6 dark:marker:text-zinc-400"
+            >
+              {steps.map((step, j) => (
+                <li key={j} className="ps-1">
+                  {highlightCookingAmounts(step)}
+                </li>
+              ))}
+            </ol>
+          );
+        }
+        return (
+          <p key={i} className="break-words">
+            {highlightCookingAmounts(block.text)}
+          </p>
+        );
+      })}
+    </div>
+  );
 }
 
 /** Strip ```json fences so JSON parses even if the model ignored instructions. */
@@ -142,7 +328,7 @@ function DishCard({
 
   return (
     <article
-      className={`rounded-2xl border p-5 ${
+      className={`min-w-0 w-full max-w-full rounded-2xl border p-5 ${
         dish.role === "entree"
           ? "border-emerald-500/40 bg-emerald-500/5"
           : "border-zinc-200 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900/40"
@@ -175,7 +361,7 @@ function DishCard({
           <h3 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
             {dish.name}
           </h3>
-          <p className="mt-2 text-sm leading-relaxed text-zinc-600 dark:text-zinc-300">
+          <p className="mt-2 break-words text-sm leading-relaxed text-zinc-600 dark:text-zinc-300">
             {dish.why}
           </p>
           {r?.source === "themealdb" ? (
@@ -327,36 +513,12 @@ function DishCard({
         shoppingGaps={shoppingGaps}
         recipeScale={recipeScale}
       />
-      {r?.ingredients.length ? (
-        <details className="mt-4 rounded-xl border border-zinc-200 bg-white/60 px-4 py-3 text-sm dark:border-zinc-700 dark:bg-zinc-900/60">
-          <summary className="cursor-pointer font-medium text-zinc-800 dark:text-zinc-200">
-            Ingredients
-          </summary>
-          <ul className="mt-2 space-y-1 text-zinc-600 dark:text-zinc-400">
-            {r.ingredients.map((row, i) => {
-              const scaled = scaleIngredientRowForDisplay(
-                row.measure,
-                row.ingredient,
-                recipeScale
-              );
-              return (
-                <li key={`${row.ingredient}-${i}`}>
-                  {scaled.measure ? `${scaled.measure} ` : null}
-                  {scaled.ingredient}
-                </li>
-              );
-            })}
-          </ul>
-        </details>
-      ) : null}
       {r?.instructions ? (
-        <details className="mt-2 rounded-xl border border-zinc-200 bg-white/60 px-4 py-3 text-sm dark:border-zinc-700 dark:bg-zinc-900/60">
+        <details className="mt-4 rounded-xl border border-zinc-200 bg-white/60 px-4 py-3 text-sm dark:border-zinc-700 dark:bg-zinc-900/60">
           <summary className="cursor-pointer font-medium text-zinc-800 dark:text-zinc-200">
             Instructions
           </summary>
-          <p className="mt-2 whitespace-pre-wrap text-zinc-600 dark:text-zinc-400">
-            {r.instructions}
-          </p>
+          <RecipeInstructions text={r.instructions} />
         </details>
       ) : null}
     </article>
@@ -528,7 +690,7 @@ export function MealPlanner() {
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-10 px-4 py-12 sm:px-6">
+    <div className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-10 px-4 py-12 sm:px-6">
       <header className="space-y-3">
         <p className="text-sm font-medium text-emerald-700 dark:text-emerald-400">
           Web meal planner
@@ -539,7 +701,7 @@ export function MealPlanner() {
       </header>
 
       <section
-        className="flex flex-col rounded-3xl border border-zinc-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-950 sm:max-h-[min(32rem,70vh)]"
+        className="flex min-w-0 flex-col rounded-3xl border border-zinc-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-950 sm:max-h-[min(32rem,70vh)]"
         aria-label="Meal intake conversation"
       >
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5 sm:p-6">
@@ -561,7 +723,7 @@ export function MealPlanner() {
               className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}
             >
               <div
-                className={`max-w-[92%] rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap sm:max-w-[85%] ${
+                className={`max-w-[92%] break-words rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap sm:max-w-[85%] ${
                   m.role === "user"
                     ? "bg-emerald-600 text-white"
                     : "border border-zinc-200 bg-zinc-50 text-zinc-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
@@ -637,16 +799,16 @@ export function MealPlanner() {
       </section>
 
       {result && (
-        <section className="space-y-6" aria-live="polite">
+        <section className="min-w-0 space-y-6" aria-live="polite">
           <h2 className="text-xl font-semibold text-zinc-900 dark:text-zinc-50">
             Recipe cards
           </h2>
-          <p className="text-sm text-zinc-600 dark:text-zinc-400">
+          <p className="break-words text-sm text-zinc-600 dark:text-zinc-400">
             Each card has its own shopping list, plus full ingredients,
             instructions, and links — the overview is in your chat messages above.
           </p>
 
-          <div className="grid gap-4">
+          <div className="grid min-w-0 gap-4">
             <DishCard
               key={`entree-${recipeCardsPlanKey}`}
               dish={result.entree}
